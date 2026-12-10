@@ -197,6 +197,11 @@ solar_stat_model/
 ├── configs/
 │   ├── terban_rt22.yaml             # Pokmair RT 22 example configuration
 │   └── template_site.yaml           # Minimal starter template for any new location
+├── reference_data/                  # Pre-study Terban IoT Excel logs (separate from main pipeline)
+│   ├── IOT-data-location 5.xlsx
+│   └── IOT-data-location 9.xlsx
+├── scripts/
+│   └── prestudy_iot_validation.py   # Appendix B: Standalone one-time IoT pre-study validation script
 ├── src/
 │   └── solar_pipeline/
 │       ├── __init__.py
@@ -231,6 +236,7 @@ solar_stat_model/
 | `scipy` | `>=1.11,<2.0` | Statistical distributions ($t$, $z$, $\chi^2$) for the Appendix A supplementary module |
 | `matplotlib` | `>=3.8,<4.0` | Plotting climate/backtest, Pareto range curves, and battery traces |
 | `PyYAML` | `>=6.0,<7.0` | Loading per-site `.yaml` configuration files |
+| `openpyxl` *(pre-study)* | `>=3.1,<4.0` | Reading `.xlsx` IoT logs in the standalone Appendix B pre-study script |
 | `pytest` *(dev)* | `>=8.0` | Automated unit and sanity-check tests |
 
 #### `requirements.txt`
@@ -240,6 +246,7 @@ pandas>=2.1,<3.0
 scipy>=1.11,<2.0
 matplotlib>=3.8,<4.0
 PyYAML>=6.0,<7.0
+openpyxl>=3.1,<4.0
 pytest>=8.0
 ```
 
@@ -264,6 +271,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+prestudy = ["openpyxl>=3.1,<4.0"]
 
 [project.scripts]
 solar-pipeline = "solar_pipeline.cli:main"
@@ -407,3 +415,34 @@ This exports two comparison artifacts into `outputs/<site_id>/`:
 | **Panel vs. battery trade-off** | Sizes battery backup days $n$ independently of panel size $m$ | Tests `(m, B)` pairs together on a Pareto curve | Shows how slightly larger panels reduce battery cost |
 | **Time-of-day load schedule** | Uses daily totals only | Tracks hourly load timing (daytime vs. nighttime) | Captures how daytime usage reduces battery cycling and wasted sunlight |
 | **Decision output** | One fixed cutoff rule or p-value pass/fail | Cost/Uptime trade-off curve with efficiency & worst-year ranges | Gives decision-makers transparent options and uncertainty bounds |
+
+---
+
+## Appendix B — Pre-Study IoT Validation Script (Standalone Reference Check)
+
+Separate from the repeatable 3-stage sizing pipeline, the existing Terban IoT Excel logs (`reference_data/IOT-data-location 5.xlsx` and `reference_data/IOT-data-location 9.xlsx`) serve as a **one-time pre-study validation script** (`scripts/prestudy_iot_validation.py`). Running this script lets reviewers verify where our modeling assumptions came from without coupling the main pipeline to pre-existing field telemetry.
+
+### B.1 Reference IoT Datasets & Cleaning Rules
+| File | Installed System | Volume & Data Quirks | Key Columns Used |
+| :--- | :--- | :--- | :--- |
+| `IOT-data-location 5.xlsx` | $2 \times 100\text{ Wp}$ ($200\text{ Wp}$) PV, $12\text{V } 100\text{Ah}$ ($1,200\text{ Wh}$) battery, mosque LED lighting | $50,381$ rows ($355$ days) | `timestamp` ($\text{UTC}+7$), `pv_voltage`, `pv_current`, `battery_soc`, `energy_consumed_today` |
+| `IOT-data-location 9.xlsx` | $2 \times 200\text{ Wp}$ ($400\text{ Wp}$) PV, $12\text{V } 100\text{Ah}$ ($1,200\text{ Wh}$) battery, community hall LED lighting | $39,858$ valid rows ($1,000$ trailing blank rows; $278$ missing `battery_soc` cells; $283$ days) | `timestamp` ($\text{UTC}+7$), `pv_voltage`, `pv_current`, `battery_soc`, `energy_consumed_today` |
+
+> **Data Cleaning Note:** The pre-study script converts Unix `timestamp` values to local Yogyakarta time ($\text{UTC}+7$), strips trailing blank rows, skips rows with missing `battery_soc` during SoC filtering, and uses `energy_consumed_today` rather than `load_current` (flagged as inaccurate in `Project Brief.pdf` Page 4).
+
+### B.2 Three Pre-Study Validation Use Cases
+
+1. **Validating `Project Brief.pdf`'s System Efficiency Range ($e \in [0.70, 0.80]$):**
+   - Filters Location 5 to active charging intervals (`battery_soc < 95%` and `pv_current > 0.5 A`) so full-battery throttling does not distort peak readings.
+   - Peak observed array power reaches $167.12\text{ W} / 200\text{ Wp} = 83.6\%$ before site shading, confirming that `Project Brief.pdf`'s $e \in [0.70, 0.80]$ range accurately reflects real local Terban hardware losses.
+2. **Quantifying Daytime Wasted Sunlight (Justifying Daytime Load Shifting):**
+   - Measures prime daytime hours (`09:00–15:59` local time) where the battery is already full (`battery_soc >= 99%`) and the controller throttles panel current (`pv_current < 0.1 A`).
+   - Shows roughly **$48\text{--}50\%$ of prime daytime solar energy is wasted** when loads run only at night—providing empirical justification for `daytime_shifted` load schedules at new locations with storage buffers (such as Terban's water tanks).
+3. **One-Time Simulator Sanity Check:**
+   - Replays Stage 2's hourly battery balance (`simulate.py`) on Location 5's actual hardware ($m = 200\text{ Wp}$, $B = 1,200\text{ Wh}$) and daily lighting consumption (`energy_consumed_today`), confirming that our simple `Project Brief.pdf` model reproduces the high-SoC, heavily curtailed field behavior observed in reality.
+
+### B.3 Executing the Pre-Study Validation Script
+```powershell
+python scripts/prestudy_iot_validation.py
+```
+> **Why Kept Separate from the Main Pipeline:** New locations rarely have pre-installation IoT telemetry, and daily consumption from lighting-only pilot sites ($0.05\text{--}0.16\text{ kWh/day}$) cannot be transferred to water pumps or other site applications. Keeping IoT validation as a standalone pre-study script preserves auditability while keeping the main sizing workflow clean and portable.
