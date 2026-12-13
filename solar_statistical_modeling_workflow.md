@@ -13,6 +13,7 @@ This project provides a reusable Python tool to figure out **how much solar pane
 Depending on the time slice being analyzed (hour, day, month, or year), real weather—such as Indonesia's wet and dry seasons or multi-day cloudy spells—may not follow the statistical independence assumption. Because of this, we do not size systems using textbook confidence intervals or single-cutoff "Good day vs. Bad day" rules, which ignore partial solar charging on overcast days, hide how larger panels reduce battery needs, and miss time-of-day usage effects. Instead, the main pipeline simulates real hourly historical weather directly, while keeping the traditional statistical tests in **Appendix A** for side-by-side comparison.
 
 > **Example site this project was built for:** **Pokmair RT 22 (Terban Village, Yogyakarta, Indonesia)**—a 32-household community water pump.
+
 ---
 
 ## 2. Required Inputs & Site Configuration
@@ -198,6 +199,7 @@ solar-statistical-model/
 │       ├── supplementary.py         # Appendix A: Good/Bad-day statistical suite
 │       └── cli.py                   # CLI entrypoint & build_arg_parser()
 ├── tests/
+│   ├── test_config.py               # YAML schema & fingerprint tests
 │   ├── test_ingest.py               # Ingestion tests
 │   ├── test_validate.py             # Weather validation tests
 │   ├── test_simulate.py             # Simulation & range tests
@@ -214,15 +216,14 @@ solar-statistical-model/
 
 ### 6.2 Python Dependencies
 * **Python Version:** Python `3.10–3.12` recommended inside a virtual environment (supports `>=3.10, <3.14`).
+* Core sizing uses **only pure-Python loops + `matplotlib` + `PyYAML`** (`numpy` and `numba` are intentionally deferred until post-verification optimization). Appendix A and B dependencies live in optional extras so core installs stay minimal.
 
 | Package | Role |
 | :--- | :--- |
-| `numpy` | Fast vectorized hourly energy-balance math |
-| `pandas` | Time-series cleaning, daily totals, and CSV I/O |
-| `scipy` | Statistical tests ($t$, $z$, $\chi^2$) for Appendix A |
-| `matplotlib` | Plotting climate, Pareto, and battery charts |
+| `matplotlib` | Plotting climate, Pareto, and battery charts (embedded in HTML) |
 | `PyYAML` | Reading site `.yaml` configuration files |
-| `openpyxl` *(optional `prestudy`)* | Reading `.xlsx` logs in Appendix B's script |
+| `scipy` *(optional `supplementary` / `dev`)* | Statistical tests ($t$, $z$, $\chi^2$) for Appendix A |
+| `pandas`, `openpyxl` *(optional `prestudy`)* | Reading and cleaning `.xlsx` logs in Appendix B's script |
 | `pytest` *(optional `dev`)* | Running automated tests |
 
 #### `pyproject.toml` (Single Source of Truth for Version Bounds)
@@ -237,16 +238,20 @@ version = "0.1.0"
 description = "Reproducible hourly simulation and range-based Pareto sizing pipeline for solar PV and battery storage."
 requires-python = ">=3.10,<3.14"
 dependencies = [
-    "numpy>=1.26,<3.0",
-    "pandas>=2.1,<3.0",
-    "scipy>=1.11,<2.0",
     "matplotlib>=3.8,<4.0",
     "PyYAML>=6.0,<7.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
-prestudy = ["openpyxl>=3.1,<4.0"]
+supplementary = ["scipy>=1.11,<2.0"]
+prestudy = ["pandas>=2.1,<3.0", "openpyxl>=3.1,<4.0"]
+dev = ["pytest>=8.0", "scipy>=1.11,<2.0"]
+all = [
+    "pytest>=8.0",
+    "scipy>=1.11,<2.0",
+    "pandas>=2.1,<3.0",
+    "openpyxl>=3.1,<4.0",
+]
 
 [project.scripts]
 solar-pipeline = "solar_pipeline.cli:main"
@@ -257,23 +262,23 @@ where = ["src"]
 
 ### 6.3 Environment Setup (Bash / WSL)
 
-> **WSL Path Note:** If the project folder is on your Windows drive, open it under `/mnt/c/...` (for example, `cd /mnt/c/Users/neoye/Downloads/solar-statistical-model`). To also run Appendix B's Excel validation script, replace `".[dev]"` with `".[dev,prestudy]"`.
+> **WSL Path Note:** If the project folder is on your Windows drive, open it under `/mnt/c/...` (for example, `cd /mnt/c/Users/neoye/Downloads/solar-statistical-model`). Use `.venv-wsl` to keep WSL separate from any Windows `.venv`, and install `".[all]"` to include tests, Appendix A, and Appendix B (or `".[dev]"` if skipping Appendix B).
 
 #### Option A: Using `uv` (Recommended)
 ```bash
 cd /mnt/c/Users/neoye/Downloads/solar-statistical-model
-uv venv .venv --python 3.11
-source .venv/bin/activate
-uv pip install -e ".[dev]"
+uv venv .venv-wsl --python 3.11
+source .venv-wsl/bin/activate
+uv pip install -e ".[all]"
 ```
 
 #### Option B: Standard `venv` + `pip`
 ```bash
 cd /mnt/c/Users/neoye/Downloads/solar-statistical-model
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv-wsl
+source .venv-wsl/bin/activate
 python -m pip install --upgrade pip
-pip install -e ".[dev]"
+pip install -e ".[all]"
 ```
 
 ---
@@ -306,10 +311,11 @@ python -m solar_pipeline --config configs/terban_rt22.yaml --x-metric capex --y-
 pytest -v
 ```
 The test suite checks:
-* **`test_ingest.py`:** Handles `-999` missing values, drops incomplete days, and flags partial calendar years.
-* **`test_validate.py`:** Verifies the train/holdout split and confirms the weather-shift warning triggers on cloudier synthetic holdout years.
-* **`test_simulate.py`:** Checks that battery charge stays within $[0, V_b \times c]$, uptime increases monotonically across $e = [0.70, 0.75, 0.80]$, and Terban summary numbers match ($N = 3,653$ days, mean $S_p = 5.1147\text{ kWh/m}^2/\text{day}$).
-* **`test_pareto.py`:** Tests Pareto sorting for all 7 built-in metrics, limit filtering, `build_arg_parser()`, and `--replot-only` re-plotting.
+* **`test_config.py`:** Rejects missing sections, invalid `site.id`, bad ranges/metrics, and verifies simulation fingerprinting.
+* **`test_ingest.py`:** Handles `-999` / `NaN` / bad dates, tracks duplicate rows, drops incomplete days, flags partial calendar years, and verifies Terban stats ($N = 3,653$ days, mean $S_p = 5.1147\text{ kWh/m}^2/\text{day}$).
+* **`test_validate.py`:** Verifies the train/holdout split, consecutive 3-day rolling sunlight checks, and confirms the weather-shift warning triggers on cloudier synthetic holdout years.
+* **`test_simulate.py`:** Checks that battery charge stays within $[0, V_b \times c]$, handles floating-point rounding boundaries cleanly, and confirms uptime increases monotonically across $e = [0.70, 0.75, 0.80]$.
+* **`test_pareto.py`:** Tests Pareto sorting for all 7 built-in metrics, limit filtering, `build_arg_parser()`, HTML escaping, and `--replot-only` re-plotting.
 * **`test_supplementary.py`:** Verifies Appendix A's statistical tests.
 
 ### 7.4 Output File (`outputs/<site_id>/`)
@@ -348,7 +354,7 @@ Exports a standalone clickable HTML comparison report into `outputs/<site_id>/`:
 2. **Wald-Wolfowitz Runs Test (Do Cloudy Days Cluster?):**
    Counts unbroken streaks ("runs") of Good and Bad days. On Terban, $X = 575$ streaks occur vs. $\mu = 670.83$ expected if days were independent ($|Z| = 8.70 > 1.96$, $p < 0.0001$), proving cloudy days cluster into multi-day spells.
 3. **Chi-Squared Homogeneity Test (Do Storm Patterns Shift Across Years?):**
-   Splits the record into 2-year blocks and compares counts of Good ($G$), Single Bad ($1B$), and Multi-Day Bad ($\ge 2B$) days. On Terban, $\chi^2 = 31.01 > 15.51$ ($df = 8$, $p = 0.0001$), showing multi-day cloudy spells vary significantly across years (for instance, spiking in `2022–2023`).
+   Splits the record into 2-year blocks and compares counts of Good ($G$), Single Bad ($1B$), and Multi-Day Bad ($\ge 2B$) days. On Terban, $\chi^2 = 33.53 > 15.51$ ($df = 8$, $p < 0.0001$), showing multi-day cloudy spells vary significantly across years (for instance, spiking in `2022–2023`).
 4. **Annual Sunlight Trend ($t$-Test):**
    Fits a linear trend across complete calendar years' average daily $S_p$ (`2015–2023` on Terban: slope $-0.0217\text{ kWh/m}^2/\text{day/yr}$, $|t| = 0.70 < 2.36$, $p = 0.509$), finding no statistically significant downward drift in annual average sunlight.
 5. **Binary Bad-Day Backup Rule ($V_b \times c \ge (n + 0.5)E$):**

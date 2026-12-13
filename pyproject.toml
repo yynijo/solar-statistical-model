@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "solar-stat-model"
+version = "0.1.0"
+description = "Reproducible hourly simulation and range-based Pareto sizing pipeline for solar PV and battery storage."
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "matplotlib>=3.8,<4.0",
+    "PyYAML>=6.0,<7.0",
+]
+
+[project.optional-dependencies]
+supplementary = ["scipy>=1.11,<2.0"]
+prestudy = ["pandas>=2.1,<3.0", "openpyxl>=3.1,<4.0"]
+dev = ["pytest>=8.0", "scipy>=1.11,<2.0"]
+all = [
+    "pytest>=8.0",
+    "scipy>=1.11,<2.0",
+    "pandas>=2.1,<3.0",
+    "openpyxl>=3.1,<4.0",
+]
+
+[project.scripts]
+solar-pipeline = "solar_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,33 @@
+site:
+  id: "new_site"
+  name: "New Site Name"
+  irradiance_csv: "data/new_site_irradiance.csv"
+
+demand:
+  daily_load_wh: 3000.0                # E: Target daily electricity demand in Wh
+  load_schedule: "daytime_shifted"     # uniform | night_heavy | daytime_shifted | custom
+  hourly_weights: null                 # 24 weights summing to 1.0 when load_schedule == "custom"
+
+system_assumptions:
+  efficiency_e_range: [0.70, 0.75, 0.80]
+  panel_stc_efficiency: 0.16
+  max_roof_area_m2: null               # Set a numeric limit in m^2, or null for no roof limit
+  system_voltage: 12.0                 # 12.0 or 24.0 V for Ah reporting
+
+costs:
+  pv_cost_per_wp: 5250.0               # Local currency per Wp
+  battery_cost_per_wh: 2067.0          # Local currency per Wh
+  grid_tariff_per_kwh: 1444.70         # Local currency per kWh for payback calculation
+
+search_grid:
+  pv_wp_range: [400, 2000, 100]        # [min_wp, max_wp, step_wp]
+  battery_wh_range: [1200, 12000, 600] # [min_wh, max_wh, step_wh]
+  target_uptime: 0.99
+
+weather_validation:
+  holdout_years: 3
+
+pareto:
+  x_metric: "capex"
+  y_metric: "uptime_pct"
+  show_uncertainty_band: true

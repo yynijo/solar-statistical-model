@@ -1,0 +1,33 @@
+site:
+  id: "terban_rt22"
+  name: "Pokmair RT 22, Terban Village, Yogyakarta"
+  irradiance_csv: "data/Terban_irradiance.csv"
+
+demand:
+  daily_load_wh: 3000.0                # E: Daily energy load from site survey (e.g. 750 W * 4 hrs)
+  load_schedule: "daytime_shifted"     # uniform | night_heavy | daytime_shifted | custom
+  hourly_weights: null                 # Used only when load_schedule == "custom" (24 weights summing to 1.0)
+
+system_assumptions:                    
+  efficiency_e_range: [0.70, 0.75, 0.80]  # [low, midpoint, high] overall system efficiency e
+  panel_stc_efficiency: 0.16           # Panel efficiency (Area = m / 160 m^2)
+  max_roof_area_m2: 12.0               # Available roof area in m^2 (null = no limit)
+  system_voltage: 12.0                 # Battery bank voltage V_b (12V or 24V) for Ah reporting
+
+costs:
+  pv_cost_per_wp: 5250.0               # Panel cost per Wp (e.g. Rp 5,250/Wp, Table 1)
+  battery_cost_per_wh: 2067.0          # Battery cost per Wh (e.g. Rp 2,067/Wh for 12V 200Ah, Table 2)
+  grid_tariff_per_kwh: 1444.70         # Local grid rate per kWh for payback calculation
+
+search_grid:
+  pv_wp_range: [400, 2000, 100]        # [min_wp, max_wp, step_wp]
+  battery_wh_range: [1200, 12000, 600] # [min_wh, max_wh, step_wh]
+  target_uptime: 0.99                  # Highlight designs meeting >= 99.0% uptime
+
+weather_validation:
+  holdout_years: 3                     # Recent complete years held out for the backtest
+
+pareto:
+  x_metric: "capex"                    # Default X-axis metric (Section 5.1)
+  y_metric: "uptime_pct"               # Default Y-axis metric (Section 5.1)
+  show_uncertainty_band: true          # Shade e = [0.70..0.80] band & overlay worst-year curve
