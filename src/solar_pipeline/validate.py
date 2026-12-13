@@ -10,9 +10,10 @@ from typing import Any
 from solar_pipeline.config import SiteConfig
 from solar_pipeline.ingest import DailyRecord, IngestResult
 from solar_pipeline.simulate import (
-    SingleSimResult,
     build_int_grid,
     compute_design_geometry_and_cost,
+    prepare_simulation_arrays,
+    simulate_grid_arrays,
     simulate_single_design,
 )
 
@@ -155,41 +156,76 @@ def run_holdout_backtest(
     daily_load = config.demand.daily_load_wh
     weights = config.demand.hourly_weights
 
-    # Pick lowest-CAPEX roof-feasible design meeting target_pct on training years
-    best_meeting: tuple[float, int, int, SingleSimResult] | None = None
-    best_fallback: tuple[float, float, int, int, SingleSimResult] | None = None
+    feasible_pv = [
+        pv_wp
+        for pv_wp in pv_values
+        if max_roof is None
+        or compute_design_geometry_and_cost(pv_wp, bat_values[0], config)[0] <= max_roof + 1e-9
+    ]
 
-    for pv_wp in pv_values:
-        roof_area, _, _ = compute_design_geometry_and_cost(pv_wp, bat_values[0], config)
-        if max_roof is not None and roof_area > max_roof + 1e-9:
-            continue
-        for bat_wh in bat_values:
+    if not feasible_pv or not bat_values:
+        return BacktestResult(
+            status="skipped",
+            passed=True,
+            train_years=train_years,
+            holdout_years=holdout_years,
+            chosen_pv_wp=None,
+            chosen_battery_wh=None,
+            chosen_capex=None,
+            train_uptime_low_e_pct=None,
+            train_uptime_mid_e_pct=None,
+            train_uptime_high_e_pct=None,
+            train_worst_year_uptime_pct=None,
+            conservative_bound_pct=None,
+            holdout_uptime_pct=None,
+            message="No roof-feasible design available for holdout backtest.",
+        )
+
+    train_prep = prepare_simulation_arrays(
+        train_irr,
+        train_hr,
+        train_yr,
+        daily_load,
+        weights,
+        train_years,
+    )
+    train_uptime_arr, _, _, _, _, train_year_uptimes_arr = simulate_grid_arrays(
+        train_prep,
+        feasible_pv,
+        bat_values,
+        [e_mid],
+    )
+
+    # Pick lowest-CAPEX roof-feasible design meeting target_pct on training years
+    best_meeting: tuple[float, int, int, int, int, float] | None = None
+    best_fallback: tuple[float, float, int, int, int, int, float] | None = None
+
+    for pv_idx, pv_wp in enumerate(feasible_pv):
+        for bat_idx, bat_wh in enumerate(bat_values):
             _, _, capex = compute_design_geometry_and_cost(pv_wp, bat_wh, config)
-            sim = simulate_single_design(
-                train_irr,
-                train_hr,
-                train_yr,
-                daily_load,
-                weights,
-                pv_wp,
-                bat_wh,
-                e_mid,
-                train_years,
-            )
-            if sim.uptime_pct >= target_pct:
+            sim_uptime = float(train_uptime_arr[pv_idx, bat_idx, 0])
+            if sim_uptime >= target_pct:
                 if best_meeting is None or capex < best_meeting[0]:
-                    best_meeting = (capex, pv_wp, bat_wh, sim)
+                    best_meeting = (capex, pv_wp, bat_wh, pv_idx, bat_idx, sim_uptime)
             if (
                 best_fallback is None
-                or sim.uptime_pct > best_fallback[0]
-                or (sim.uptime_pct == best_fallback[0] and capex < best_fallback[1])
+                or sim_uptime > best_fallback[0]
+                or (sim_uptime == best_fallback[0] and capex < best_fallback[1])
             ):
-                best_fallback = (sim.uptime_pct, capex, pv_wp, bat_wh, sim)
+                best_fallback = (
+                    sim_uptime,
+                    capex,
+                    pv_wp,
+                    bat_wh,
+                    pv_idx,
+                    bat_idx,
+                    sim_uptime,
+                )
 
     if best_meeting is not None:
-        chosen_capex, chosen_pv, chosen_bat, train_mid = best_meeting
+        chosen_capex, chosen_pv, chosen_bat, chosen_pv_idx, chosen_bat_idx, train_mid_uptime = best_meeting
     elif best_fallback is not None:
-        _, chosen_capex, chosen_pv, chosen_bat, train_mid = best_fallback
+        _, chosen_capex, chosen_pv, chosen_bat, chosen_pv_idx, chosen_bat_idx, train_mid_uptime = best_fallback
     else:
         return BacktestResult(
             status="skipped",
@@ -208,22 +244,25 @@ def run_holdout_backtest(
             message="No roof-feasible design available for holdout backtest.",
         )
 
-    train_low = simulate_single_design(
-        train_irr, train_hr, train_yr, daily_load, weights, chosen_pv, chosen_bat, e_low, train_years
+    lh_uptime_arr, _, _, _, _, _ = simulate_grid_arrays(
+        train_prep,
+        [chosen_pv],
+        [chosen_bat],
+        [e_low, e_high],
     )
-    train_high = simulate_single_design(
-        train_irr, train_hr, train_yr, daily_load, weights, chosen_pv, chosen_bat, e_high, train_years
-    )
+    train_low_uptime = float(lh_uptime_arr[0, 0, 0])
+    train_high_uptime = float(lh_uptime_arr[0, 0, 1])
+
     hold_mid = simulate_single_design(
         hold_irr, hold_hr, hold_yr, daily_load, weights, chosen_pv, chosen_bat, e_mid, holdout_years
     )
 
     train_worst = (
-        min(train_mid.year_uptimes.values())
-        if train_mid.year_uptimes
-        else train_mid.uptime_pct
+        float(train_year_uptimes_arr[chosen_pv_idx, chosen_bat_idx, 0].min())
+        if train_prep.complete_years
+        else train_mid_uptime
     )
-    conservative_bound = min(train_low.uptime_pct, train_worst)
+    conservative_bound = min(train_low_uptime, train_worst)
     passed = hold_mid.uptime_pct >= conservative_bound
 
     if passed:
@@ -252,9 +291,9 @@ def run_holdout_backtest(
         chosen_pv_wp=chosen_pv,
         chosen_battery_wh=chosen_bat,
         chosen_capex=round(chosen_capex, 2),
-        train_uptime_low_e_pct=round(train_low.uptime_pct, 4),
-        train_uptime_mid_e_pct=round(train_mid.uptime_pct, 4),
-        train_uptime_high_e_pct=round(train_high.uptime_pct, 4),
+        train_uptime_low_e_pct=round(train_low_uptime, 4),
+        train_uptime_mid_e_pct=round(train_mid_uptime, 4),
+        train_uptime_high_e_pct=round(train_high_uptime, 4),
         train_worst_year_uptime_pct=round(train_worst, 4),
         conservative_bound_pct=round(conservative_bound, 4),
         holdout_uptime_pct=round(hold_mid.uptime_pct, 4),
